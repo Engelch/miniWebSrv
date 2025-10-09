@@ -24,42 +24,64 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"io/ioutil"
 	"net/http"
 	"os"
-	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
-	ce "github.com/engelch/debugerrorce/v2"
-	"github.com/urfave/cli/v2"
+	ce "github.com/engelch/debugerrorce/v3"
+	"github.com/urfave/cli/v3"
 )
 
-const listenPortOption = "port" // option name (use > 1) to specify a listening port
+var maxBody uint = 3000 // default max body length: 4K
+var listeningPort uint
+var appVersion string
 
 func requestHandler(w http.ResponseWriter, r *http.Request) {
-	fmt.Println("URL.Path:", r.URL.Path)
-	fmt.Println("Host:", r.Host)
-	fmt.Println("Header:", r.Header)
-	fmt.Println("TrailingHeader:", r.Trailer)
-	fmt.Println("RemoteAddr:", r.RemoteAddr)
-	fmt.Println("RequestURI:", r.RequestURI)
-	fmt.Println("Content-Length:", r.ContentLength)
-	fmt.Println("Form:", r.Form)
+	io.WriteString(w, "Hello miniLogSrv version "+appVersion+" at "+time.Now().UTC().Format(time.RFC3339)+"\r\n")
+	io.WriteString(w, fmt.Sprintf("Method: %s\r\n", r.Method))
+	io.WriteString(w, fmt.Sprintf("Protocol: %s\r\n", r.Proto))
+	io.WriteString(w, fmt.Sprintf("URL.Path: %s\r\n", r.URL.Path))
+	io.WriteString(w, fmt.Sprintf("Host: %s\r\n", r.Host))
+	io.WriteString(w, fmt.Sprintf("Headers:\r\n"))
+	for k, v := range r.Header {
+		io.WriteString(w, fmt.Sprintf("    %20s %s\r\n", k, strings.Join(v, " | ")))
+	}
+	io.WriteString(w, fmt.Sprintf("TrailingHeader: %s\r\n", r.Trailer))
+	io.WriteString(w, fmt.Sprintf("RemoteAddr: %s\r\n", r.RemoteAddr))
+	io.WriteString(w, fmt.Sprintf("RequestURI: %s\r\n", r.RequestURI))
+	io.WriteString(w, fmt.Sprintf("Content-Length: %d\r\n", r.ContentLength))
+	io.WriteString(w, fmt.Sprintf("Form: %v\r\n", r.Form))
 	body, err := ioutil.ReadAll(r.Body)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Error reading body: %v", err)
 		http.Error(w, "can't read body", http.StatusBadRequest)
 		return
 	}
-	fmt.Println("Body: vvvvvvvvvvvvvvvvvvvv\n", string(body))
-	fmt.Println("Body: ^^^^^^^^^^^^^^^^^^^^")
-	io.WriteString(w, "Hello, this is miniLogSrv at "+time.Now().UTC().Format(time.RFC3339)+"\r\n")
+	if len(body) > 3000 {
+		fmt.Fprintln(os.Stderr, "Error body too large")
+		http.Error(w, "body too large", http.StatusForbidden)
+		return
+	}
+	text := strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return ' '
+	}, string(body))
+	io.WriteString(w, fmt.Sprintf("body length (converted): %d\r\n", len(text)))
+	io.WriteString(w, "Body: vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\r\n")
+	io.WriteString(w, text+"\r\n")
+	io.WriteString(w, "Body: ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\r\n")
 }
 
 // evaluateDebug evaluates command line arguments
-func evaluateDebug(c *cli.Context) {
+func evaluateDebug(c *cli.Command) {
 	if c.Bool("debug") {
 		ce.CondDebugSet(true)
 	}
@@ -67,37 +89,46 @@ func evaluateDebug(c *cli.Context) {
 }
 
 // evaluatePortNumber evaluates command line arguments
-func evaluatePortNumber(c *cli.Context, port *uint64) {
-	*port = c.Uint64(listenPortOption)
-	if *port == 0 || *port >= 65536 {
-		ce.ErrorExit(11, "Listening port not in allowed range:"+fmt.Sprintf("%d", *port))
+func evaluatePortNumber() {
+	if listeningPort == 0 || listeningPort >= 65536 {
+		ce.ErrorExit(11, "Listening port not in allowed range:"+fmt.Sprintf("%d", listeningPort))
 	}
-	ce.CondDebugln("Listing port number is: " + fmt.Sprintf("%d", *port))
+	ce.CondDebugln("Listing port number is: " + fmt.Sprintf("%d", listeningPort))
 }
 
 // evaluateArgs does the CLI argument and option validation
-func evaluateArgs(c *cli.Context, port *uint64) {
+func evaluateArgs(c *cli.Command) {
 	if c == nil {
 		ce.ErrorExit(10, "apd structure is empty.")
 	}
 	evaluateDebug(c)
-	evaluatePortNumber(c, port)
+	evaluatePortNumber()
 }
 
 // commandLineOptions just separates the definition of command line options ==> creating a shorter main
 func commandLineOptions() []cli.Flag {
 	return []cli.Flag{
 		&cli.UintFlag{
-			Name:    "port",
-			Aliases: []string{"p"},
-			Usage:   "MANDATORY: Port number to listen to. Range: [1..65535] (default: 4949)",
-			Value:   4949,
+			Name:        "maxbody",
+			Aliases:     []string{"b"},
+			Usage:       "maximum body length",
+			Destination: &maxBody,
+			Value:       3000,
+			Sources:     cli.EnvVars("APP_MAX_BOXY"),
+		},
+		&cli.UintFlag{
+			Name:        "port",
+			Aliases:     []string{"p"},
+			Usage:       "port number to listen to. Range: [1..65535]",
+			Value:       8080,
+			Destination: &listeningPort,
+			Sources:     cli.EnvVars("APP_PORT"),
 		},
 		&cli.StringFlag{
 			Name:    "ipAddress",
 			Aliases: []string{"l"},
-			Usage:   "IP address to listen to (default: 127.0.0.1)",
-			Value:   "127.0.0.1",
+			Usage:   "IP address to listen to",
+			Value:   "0.0.0.0",
 		},
 		&cli.BoolFlag{
 			Name:    "debug",
@@ -110,21 +141,21 @@ func commandLineOptions() []cli.Flag {
 
 func main() {
 	var err error
-	var listeningPort uint64
-	app := cli.App{}
+	app := cli.Command{}
 	app.Flags = commandLineOptions()
-	app.Name = "mini-web-svc"
-	app.Version = "1.1.1" // semantic versioning
+	app.Name = "miniLogSvc"
+	app.Version = "1.3.6" // semantic versioning
+	appVersion = app.Version
 	app.Usage = "Web Server for testing."
-	app.Action = func(c *cli.Context) error {
-		evaluateArgs(c, &listeningPort) // exits the app in case of error
-      _listener := c.String("ipAddress") + ":"+strconv.FormatUint(listeningPort, 10)
-		fmt.Fprintln(os.Stderr, app.Name+"::version: "+app.Version+"::service starting at "+time.Now().Format(time.RFC3339) + "::" + _listener)
+	app.Action = func(ctx context.Context, c *cli.Command) error {
+		evaluateArgs(c) // exits the app in case of error
+		_listener := c.String("ipAddress") + ":" + fmt.Sprintf("%d", listeningPort)
+		fmt.Fprintf(os.Stderr, app.Name+"::version:"+app.Version+"::max body length::%d::service starting at "+time.Now().Format(time.RFC3339)+"::"+_listener+"\n", maxBody)
 		// enable the server
 		http.HandleFunc("/", requestHandler)
 		return http.ListenAndServe(_listener, nil)
 	}
-	err = app.Run(os.Args)
+	err = app.Run(context.Background(), os.Args)
 	if err != nil {
 		ce.ErrorExit(99, "Error from app:"+err.Error())
 	}
