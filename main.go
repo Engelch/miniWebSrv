@@ -78,6 +78,7 @@ func requestHandler(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, "Body: vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\r\n")
 	io.WriteString(w, text+"\r\n")
 	io.WriteString(w, "Body: ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\r\n")
+	fmt.Printf("request from %s type %s with URL %s at %s\n", r.RemoteAddr, r.Method, r.RequestURI, time.Now().UTC().Format(time.RFC3339))
 }
 
 // evaluateDebug evaluates command line arguments
@@ -144,7 +145,7 @@ func main() {
 	app := cli.Command{}
 	app.Flags = commandLineOptions()
 	app.Name = "miniLogSvc"
-	app.Version = "1.3.6" // semantic versioning
+	app.Version = "1.4.0" // semantic versioning
 	appVersion = app.Version
 	app.Usage = "Web Server for testing."
 	app.Action = func(ctx context.Context, c *cli.Command) error {
